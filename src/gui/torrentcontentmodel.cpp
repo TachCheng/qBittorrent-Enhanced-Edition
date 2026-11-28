@@ -886,6 +886,11 @@ void TorrentContentModel::selectMaxMp4()
             file->setPriority((file == maxMediaFile) ? BitTorrent::DownloadPriority::Normal : BitTorrent::DownloadPriority::Ignored);
         }
 
+        m_contentHandler->prioritizeFiles(getFilePriorities());
+
+        m_rootItem->recalculateProgress();
+        m_rootItem->recalculateAvailability();
+
         const QList<ColumnInterval> columns =
         {
             {TorrentContentModelItem::COL_NAME, TorrentContentModelItem::COL_NAME},
@@ -904,8 +909,13 @@ void TorrentContentModel::selectGreaterThanSize(const qulonglong minSizeBytes)
 
     for (TorrentContentModelFile *file : m_filesIndex)
     {
-        file->setPriority((file->size() >= minSizeBytes) ? BitTorrent::DownloadPriority::Normal : BitTorrent::DownloadPriority::Ignored);
+        file->setPriority((file->size() > minSizeBytes) ? BitTorrent::DownloadPriority::Normal : BitTorrent::DownloadPriority::Ignored);
     }
+
+    m_contentHandler->prioritizeFiles(getFilePriorities());
+
+    m_rootItem->recalculateProgress();
+    m_rootItem->recalculateAvailability();
 
     const QList<ColumnInterval> columns =
     {

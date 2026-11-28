@@ -418,4 +418,3 @@ void EverythingSearch::search(const QString &query)
     emit searchCompleted(query, {}, 0);
 #endif
 }
-

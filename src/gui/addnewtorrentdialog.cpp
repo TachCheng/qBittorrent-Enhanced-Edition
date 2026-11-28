@@ -1187,3 +1187,188 @@ void AddNewTorrentDialog::TorrentContentAdaptor::doRenameFolder(const Path &oldF
 
     emit folderRenamed(newFolderPath, oldFolderPath, renamedFiles);
 }
+
+void AddNewTorrentDialog::setupCustomSizeSelectMenu()
+{
+    auto *menu = new QMenu(this);
+    const QList<int> sizeOptions = {10, 15, 20, 30, 50, 100, 150, 200};
+
+    for (int mb : sizeOptions)
+    {
+        const QString title = QString::number(mb) + u"MB"_s;
+        QAction *action = menu->addAction(title);
+        connect(action, &QAction::triggered, this, [this, mb, title]()
+        {
+            m_customSelectMB = mb;
+            m_ui->buttonCustomSizeSelect->setText(title);
+            m_ui->contentTreeView->selectGreaterThanSize(static_cast<qulonglong>(m_customSelectMB) * 1024ULL * 1024ULL);
+            triggerEverythingSearch();
+        });
+    }
+
+    m_ui->buttonCustomSizeSelect->setMenu(menu);
+    m_ui->buttonCustomSizeSelect->setText(QString::number(m_customSelectMB) + u"MB"_s);
+
+    connect(m_ui->buttonCustomSizeSelect, &QToolButton::clicked, this, [this]()
+    {
+        m_ui->contentTreeView->selectGreaterThanSize(static_cast<qulonglong>(m_customSelectMB) * 1024ULL * 1024ULL);
+        triggerEverythingSearch();
+    });
+}
+
+void AddNewTorrentDialog::triggerEverythingSearch()
+{
+    if (!m_ui || !m_ui->everythingResultsView)
+        return;
+
+    m_everythingSearchTimer.start(250);
+}
+
+void AddNewTorrentDialog::doEverythingSearch()
+{
+    if (!m_ui || !m_ui->everythingResultsView)
+        return;
+
+    QSet<QString> releaseCodes;
+    QString largestMediaFilename;
+    qlonglong largestMediaSize = 0;
+
+    static const QStringList ignoredExtensions = {
+        u".url"_s, u".txt"_s, u".nfo"_s, u".exe"_s, u".lnk"_s,
+        u".torrent"_s, u".jpg"_s, u".jpeg"_s, u".png"_s, u".bmp"_s,
+        u".gif"_s, u".ico"_s, u".srt"_s, u".ass"_s, u".sub"_s, u".vtt"_s
+    };
+
+    auto isIgnoredExt = [](const QString &name) -> bool {
+        for (const QString &ext : ignoredExtensions)
+        {
+            if (name.endsWith(ext, Qt::CaseInsensitive))
+                return true;
+        }
+        return false;
+    };
+
+    if (m_contentAdaptor)
+    {
+        const QList<BitTorrent::DownloadPriority> priorities = m_contentAdaptor->filePriorities();
+        const PathList filePaths = m_contentAdaptor->filePaths();
+
+        const int count = std::min(priorities.size(), filePaths.size());
+        for (int i = 0; i < count; ++i)
+        {
+            if (priorities[i] == BitTorrent::DownloadPriority::Ignored)
+                continue;
+
+            const QString fileName = filePaths[i].filename();
+            const QString code = Utils::Misc::extractReleaseCode(fileName);
+            if (!code.isEmpty())
+            {
+                releaseCodes.insert(code);
+            }
+            else if (!isIgnoredExt(fileName))
+            {
+                const qlonglong sz = m_contentAdaptor->fileSize(i);
+                if (sz > largestMediaSize)
+                {
+                    largestMediaSize = sz;
+                    largestMediaFilename = fileName;
+                }
+            }
+        }
+    }
+
+    QSet<QString> keywordsSet;
+    if (!releaseCodes.isEmpty())
+    {
+        keywordsSet = releaseCodes;
+    }
+    else
+    {
+        // Fallback 1: Try extract release code from torrent title
+        if (m_currentContext)
+        {
+            const QString title = m_currentContext->torrentDescr.name();
+            const QString code = Utils::Misc::extractReleaseCode(title);
+            if (!code.isEmpty())
+                keywordsSet.insert(code);
+        }
+
+        // Fallback 2: Use largest checked non-auxiliary media filename
+        if (keywordsSet.isEmpty() && !largestMediaFilename.isEmpty())
+        {
+            QString clean = largestMediaFilename;
+            const int lastDot = clean.lastIndexOf(u'.');
+            if (lastDot > 0)
+                clean = clean.left(lastDot);
+            static const QRegularExpression bracketRegex(QStringLiteral(R"(\[[^\]]*\]|\([^\)]*\)|【[^】]*】)"));
+            clean.remove(bracketRegex);
+            clean = clean.trimmed();
+            if (!clean.isEmpty())
+                keywordsSet.insert(clean);
+        }
+
+        // Fallback 3: Clean torrent title
+        if (keywordsSet.isEmpty() && m_currentContext)
+        {
+            QString clean = m_currentContext->torrentDescr.name();
+            static const QRegularExpression bracketRegex(QStringLiteral(R"(\[[^\]]*\]|\([^\)]*\)|【[^】]*】)"));
+            clean.remove(bracketRegex);
+            clean = clean.trimmed();
+            if (!clean.isEmpty())
+                keywordsSet.insert(clean);
+        }
+    }
+
+    if (keywordsSet.isEmpty())
+        return;
+
+    QStringList queryParts;
+    for (const QString &kw : keywordsSet)
+    {
+        QString sanitized = kw;
+        sanitized.replace(QLatin1Char('['), QString())
+                 .replace(QLatin1Char(']'), QString())
+                 .replace(QLatin1Char('!'), QString())
+                 .replace(QLatin1Char('|'), QString())
+                 .replace(QLatin1Char('<'), QString())
+                 .replace(QLatin1Char('>'), QString());
+        sanitized = sanitized.trimmed();
+
+        if (sanitized.isEmpty())
+            continue;
+
+        queryParts.append(sanitized);
+    }
+
+    if (queryParts.isEmpty())
+        return;
+
+    QString query;
+    if (queryParts.size() == 1)
+    {
+        query = queryParts.first();
+    }
+    else
+    {
+        QStringList groupedParts;
+        for (const QString &part : queryParts)
+        {
+            if (part.contains(QLatin1Char(' ')))
+                groupedParts.append(u"<"_s + part + u">"_s);
+            else
+                groupedParts.append(part);
+        }
+        query = groupedParts.join(u" | "_s);
+    }
+
+    m_ui->everythingResultsView->updateSearchQuery(query);
+}
+
+void AddNewTorrentDialog::connectTreeViewModelSignals()
+{
+    if (auto *m = m_ui->contentTreeView->model())
+    {
+        connect(m, &QAbstractItemModel::dataChanged, this, &AddNewTorrentDialog::triggerEverythingSearch, Qt::UniqueConnection);
+        connect(m, &QAbstractItemModel::modelReset, this, &AddNewTorrentDialog::triggerEverythingSearch, Qt::UniqueConnection);
+    }
+}
