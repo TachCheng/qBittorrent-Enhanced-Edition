@@ -831,6 +831,97 @@ BitTorrent::TorrentContentHandler *TorrentContentModel::contentHandler() const
     return m_contentHandler;
 }
 
+void TorrentContentModel::selectMaxMp4()
+{
+    if (!m_contentHandler || !m_contentHandler->hasMetadata() || m_filesIndex.isEmpty())
+        return;
+
+    TorrentContentModelFile *maxMediaFile = nullptr;
+    qulonglong maxSize = 0;
+
+    static const QStringList videoExtensions = {
+        u".mp4"_s, u".mkv"_s, u".avi"_s, u".wmv"_s, u".mov"_s,
+        u".flv"_s, u".ts"_s, u".m2ts"_s, u".m4v"_s, u".webm"_s,
+        u".iso"_s, u".rmvb"_s, u".vob"_s
+    };
+
+    auto isVideoFile = [](const QString &name) -> bool {
+        for (const QString &ext : videoExtensions)
+        {
+            if (name.endsWith(ext, Qt::CaseInsensitive))
+                return true;
+        }
+        return false;
+    };
+
+    for (TorrentContentModelFile *file : m_filesIndex)
+    {
+        if (isVideoFile(file->name()))
+        {
+            if (file->size() > maxSize)
+            {
+                maxSize = file->size();
+                maxMediaFile = file;
+            }
+        }
+    }
+
+    // Fallback: If no video file was found, select the largest file overall
+    if (!maxMediaFile)
+    {
+        for (TorrentContentModelFile *file : m_filesIndex)
+        {
+            if (file->size() > maxSize)
+            {
+                maxSize = file->size();
+                maxMediaFile = file;
+            }
+        }
+    }
+
+    if (maxMediaFile)
+    {
+        for (TorrentContentModelFile *file : m_filesIndex)
+        {
+            file->setPriority((file == maxMediaFile) ? BitTorrent::DownloadPriority::Normal : BitTorrent::DownloadPriority::Ignored);
+        }
+
+        const QList<ColumnInterval> columns =
+        {
+            {TorrentContentModelItem::COL_NAME, TorrentContentModelItem::COL_NAME},
+            {TorrentContentModelItem::COL_PROGRESS, TorrentContentModelItem::COL_AVAILABILITY}
+        };
+        const int topLevelCount = rowCount();
+        for (int r = 0; r < topLevelCount; ++r)
+            notifySubtreeUpdated(index(r, 0), columns);
+    }
+}
+
+void TorrentContentModel::selectGreaterThanSize(const qulonglong minSizeBytes)
+{
+    if (!m_contentHandler || !m_contentHandler->hasMetadata() || m_filesIndex.isEmpty())
+        return;
+
+    for (TorrentContentModelFile *file : m_filesIndex)
+    {
+        file->setPriority((file->size() >= minSizeBytes) ? BitTorrent::DownloadPriority::Normal : BitTorrent::DownloadPriority::Ignored);
+    }
+
+    const QList<ColumnInterval> columns =
+    {
+        {TorrentContentModelItem::COL_NAME, TorrentContentModelItem::COL_NAME},
+        {TorrentContentModelItem::COL_PROGRESS, TorrentContentModelItem::COL_AVAILABILITY}
+    };
+    const int topLevelCount = rowCount();
+    for (int r = 0; r < topLevelCount; ++r)
+        notifySubtreeUpdated(index(r, 0), columns);
+}
+
+void TorrentContentModel::select200MB()
+{
+    selectGreaterThanSize(200ULL * 1024ULL * 1024ULL);
+}
+
 void TorrentContentModel::refresh()
 {
     if (m_filesIndex.isEmpty())
