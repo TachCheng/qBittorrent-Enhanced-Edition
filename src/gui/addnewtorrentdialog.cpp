@@ -40,15 +40,24 @@
 #include <QDir>
 #include <QFileDialog>
 #include <QFuture>
+#include <QKeyEvent>
 #include <QList>
 #include <QMenu>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QShortcut>
 #include <QSignalBlocker>
+#include <QTimer>
 #include <QSize>
 #include <QString>
 #include <QUrl>
+
+#ifdef Q_OS_WIN
+#include <windows.h>
+#endif
+
+#include "everythingresultsview.h"
 
 #include "base/bittorrent/addtorrentparams.h"
 #include "base/bittorrent/downloadpriority.h"
@@ -212,13 +221,22 @@ AddNewTorrentDialog::AddNewTorrentDialog(const BitTorrent::TorrentDescriptor &to
     m_filterLine->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     m_filterLine->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(m_filterLine, &QWidget::customContextMenuRequested, this, &AddNewTorrentDialog::showContentFilterContextMenu);
-    m_ui->contentFilterLayout->insertWidget(3, m_filterLine);
+    m_ui->contentFilterLayout->addWidget(m_filterLine);
     const auto *focusSearchHotkey = new QShortcut(QKeySequence::Find, this);
     connect(focusSearchHotkey, &QShortcut::activated, this, [this]()
     {
         m_filterLine->setFocus();
         m_filterLine->selectAll();
     });
+
+    m_everythingSearchTimer.setSingleShot(true);
+    connect(&m_everythingSearchTimer, &QTimer::timeout, this, &AddNewTorrentDialog::doEverythingSearch);
+
+    // Pin the torrent-options pane's width when the dialog is resized and
+    // distribute extra width across the content and Everything panes.
+    m_ui->splitter->setStretchFactor(0, 0);
+    m_ui->splitter->setStretchFactor(1, 3);
+    m_ui->splitter->setStretchFactor(2, 2);
 
     // When displayed as a top-level window (no parent), promote it to a normal
     // `Qt::Window` BEFORE restoring the saved geometry. Doing this after restoring
@@ -233,6 +251,12 @@ AddNewTorrentDialog::AddNewTorrentDialog(const BitTorrent::TorrentDescriptor &to
 
     loadState();
 
+    if (!m_geometryRestored)
+        resize(1350, 750);
+
+    if (m_storeSplitterState.get().isEmpty())
+        m_ui->splitter->setSizes({360, 540, 450});
+
     if (const QByteArray state = m_storeTreeHeaderState; !state.isEmpty())
         m_ui->contentTreeView->header()->restoreState(state);
     // Hide useless columns after loading the header state
@@ -242,8 +266,16 @@ AddNewTorrentDialog::AddNewTorrentDialog(const BitTorrent::TorrentDescriptor &to
     m_ui->contentTreeView->setColumnsVisibilityMode(TorrentContentWidget::ColumnsVisibilityMode::Locked);
     m_ui->contentTreeView->setDoubleClickAction(TorrentContentWidget::DoubleClickAction::Rename);
 
-    connect(m_ui->buttonBox, &QDialogButtonBox::accepted, this, &QDialog::accept);
-    connect(m_ui->buttonBox, &QDialogButtonBox::rejected, this, &QDialog::reject);
+    m_creationTime.start();
+
+    connect(m_ui->buttonOk, &QPushButton::clicked, this, &QDialog::accept);
+    connect(m_ui->buttonCancel, &QPushButton::clicked, this, &QDialog::reject);
+    m_ui->buttonOk->setDefault(false);
+    m_ui->buttonOk->setAutoDefault(false);
+    m_ui->buttonCancel->setDefault(false);
+    m_ui->buttonCancel->setAutoDefault(false);
+
+    setupCustomSizeSelectMenu();
     connect(m_ui->buttonSave, &QPushButton::clicked, this, &AddNewTorrentDialog::saveTorrentFile);
     connect(m_ui->savePath, &FileSystemPathEdit::selectedPathChanged, this, &AddNewTorrentDialog::onSavePathChanged);
     connect(m_ui->downloadPath, &FileSystemPathEdit::selectedPathChanged, this, &AddNewTorrentDialog::onDownloadPathChanged);
@@ -278,26 +310,39 @@ AddNewTorrentDialog::AddNewTorrentDialog(const BitTorrent::TorrentDescriptor &to
         dlg->open();
     });
     connect(m_filterLine, &LineEdit::textUpdated, this, &AddNewTorrentDialog::setContentFilterPattern);
-    connect(m_ui->buttonSelectAll, &QPushButton::clicked, m_ui->contentTreeView, &TorrentContentWidget::checkAll);
-    connect(m_ui->buttonSelectNone, &QPushButton::clicked, m_ui->contentTreeView, &TorrentContentWidget::checkNone);
+    connect(m_ui->buttonSelectAll, &QPushButton::clicked, this, [this]()
+    {
+        m_ui->contentTreeView->checkAll();
+        triggerEverythingSearch();
+    });
+    connect(m_ui->buttonSelectNone, &QPushButton::clicked, this, [this]()
+    {
+        m_ui->contentTreeView->checkNone();
+        triggerEverythingSearch();
+    });
+    connect(m_ui->buttonSelectMaxMp4, &QPushButton::clicked, this, [this]()
+    {
+        m_ui->contentTreeView->selectMaxMp4();
+        triggerEverythingSearch();
+    });
+    connect(m_ui->buttonSelect200MB, &QPushButton::clicked, this, [this]()
+    {
+        m_ui->contentTreeView->select200MB();
+        triggerEverythingSearch();
+    });
+    connect(m_ui->contentTreeView, &TorrentContentWidget::stateChanged, this, &AddNewTorrentDialog::triggerEverythingSearch);
     connect(Preferences::instance(), &Preferences::changed, this, []
     {
         const int length = Preferences::instance()->addNewTorrentDialogSavePathHistoryLength();
         settings()->storeValue(KEY_SAVEPATHHISTORY, settings()->loadValue<QStringList>(KEY_SAVEPATHHISTORY).mid(0, length));
     });
 
-    // Pin the torrent-options pane's width when the dialog is resized.
-    // QSplitter's default spreads extra width across both panes, so the
-    // splitter drifts as the dialog widens; stretch (0, 1) sends all width
-    // changes to the content pane instead.
-    m_ui->splitter->setStretchFactor(0, 0);
-    m_ui->splitter->setStretchFactor(1, 1);
-
     setCurrentContext(std::make_shared<Context>(Context {torrentDescr, inParams}));
 }
 
 AddNewTorrentDialog::~AddNewTorrentDialog()
 {
+    m_everythingSearchTimer.stop();
     delete m_ui;
 }
 
@@ -347,6 +392,19 @@ void AddNewTorrentDialog::showEvent(QShowEvent *event)
 
     activateWindow();
     raise();
+}
+
+void AddNewTorrentDialog::keyPressEvent(QKeyEvent *event)
+{
+    if ((event->key() == Qt::Key_Return) || (event->key() == Qt::Key_Enter))
+    {
+        if (m_creationTime.elapsed() < 500)
+        {
+            event->ignore();
+            return;
+        }
+    }
+    QDialog::keyPressEvent(event);
 }
 
 void AddNewTorrentDialog::setCurrentContext(const std::shared_ptr<Context> context)
@@ -411,6 +469,20 @@ void AddNewTorrentDialog::setCurrentContext(const std::shared_ptr<Context> conte
 
     m_filterLine->blockSignals(true);
     m_filterLine->clear();
+
+#ifdef Q_OS_WIN
+    // Allow WM_COPYDATA through Windows UIPI filter for high-privilege Everything IPC
+    using pfnChangeWindowMessageFilterEx = BOOL (WINAPI *)(HWND, UINT, DWORD, PVOID);
+    HMODULE hUser32 = GetModuleHandleW(L"user32.dll");
+    if (hUser32)
+    {
+        auto pChangeFilter = reinterpret_cast<pfnChangeWindowMessageFilterEx>(GetProcAddress(hUser32, "ChangeWindowMessageFilterEx"));
+        if (pChangeFilter)
+        {
+            pChangeFilter(reinterpret_cast<HWND>(winId()), WM_COPYDATA, 1 /* MSGFLT_ALLOW */, nullptr);
+        }
+    }
+#endif
 
     // Default focus
     if (m_ui->comboTMM->currentIndex() == 0) // 0 is Manual mode
@@ -911,10 +983,15 @@ void AddNewTorrentDialog::setupTreeview()
     }
 
     m_ui->contentTreeView->setContentHandler(m_contentAdaptor.get());
+    connectTreeViewModelSignals();
 
     m_filterLine->blockSignals(false);
 
     updateDiskSpaceLabel();
+
+    // Default auto-select MAX MP4 on dialog load / metadata setup
+    m_ui->contentTreeView->selectMaxMp4();
+    triggerEverythingSearch();
 }
 
 void AddNewTorrentDialog::TMMChanged(int index)

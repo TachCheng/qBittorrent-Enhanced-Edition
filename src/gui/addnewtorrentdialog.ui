@@ -519,7 +519,62 @@
               </widget>
              </item>
              <item>
+              <widget class="QPushButton" name="buttonSelectMaxMp4">
+               <property name="text">
+                <string>Max MP4</string>
+               </property>
+              </widget>
+             </item>
+             <item>
+              <widget class="QPushButton" name="buttonSelect200MB">
+               <property name="text">
+                <string>200MB</string>
+               </property>
+              </widget>
+             </item>
+             <item>
               <spacer name="horizontalSpacer_6">
+               <property name="orientation">
+                <enum>Qt::Orientation::Horizontal</enum>
+               </property>
+               <property name="sizeHint" stdset="0">
+                <size>
+                 <width>40</width>
+                 <height>20</height>
+                </size>
+               </property>
+              </spacer>
+             </item>
+            </layout>
+           </item>
+           <item>
+            <layout class="QHBoxLayout" name="buttonsLayout">
+             <item>
+              <widget class="QToolButton" name="buttonCustomSizeSelect">
+               <property name="text">
+                <string>50MB</string>
+               </property>
+               <property name="popupMode">
+                <enum>QToolButton::ToolButtonPopupMode::MenuButtonPopup</enum>
+               </property>
+              </widget>
+             </item>
+             <item>
+              <widget class="QPushButton" name="buttonCancel">
+               <property name="text">
+                <string>Cancel</string>
+               </property>
+              </widget>
+             </item>
+             <item>
+              <widget class="QPushButton" name="buttonOk">
+               <property name="text">
+                <string>OK</string>
+               </property>
+              </widget>
+             </item>
+             <item>
+              <spacer name="horizontalSpacer_7">
                <property name="orientation">
                 <enum>Qt::Orientation::Horizontal</enum>
                </property>
@@ -552,7 +607,21 @@
              </property>
             </widget>
            </item>
-          </layout>
+           </layout>
+          </widget>
+         <widget class="EverythingResultsView" name="everythingResultsView">
+          <property name="sizePolicy">
+           <sizepolicy hsizetype="Expanding" vsizetype="Expanding">
+            <horstretch>2</horstretch>
+            <verstretch>0</verstretch>
+           </sizepolicy>
+          </property>
+          <property name="minimumSize">
+           <size>
+            <width>350</width>
+            <height>0</height>
+           </size>
+          </property>
          </widget>
         </widget>
        </item>
@@ -623,13 +692,6 @@
        </item>
       </layout>
      </item>
-     <item>
-      <widget class="QDialogButtonBox" name="buttonBox">
-       <property name="standardButtons">
-        <set>QDialogButtonBox::StandardButton::Cancel|QDialogButtonBox::StandardButton::Ok</set>
-       </property>
-      </widget>
-     </item>
     </layout>
    </item>
   </layout>
@@ -645,6 +707,11 @@
    <extends>QWidget</extends>
    <header>gui/fspathedit.h</header>
    <container>1</container>
+  </customwidget>
+  <customwidget>
+   <class>EverythingResultsView</class>
+   <extends>QWidget</extends>
+   <header>gui/everythingresultsview.h</header>
   </customwidget>
  </customwidgets>
  <resources/>

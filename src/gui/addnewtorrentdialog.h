@@ -32,11 +32,14 @@
 #include <memory>
 
 #include <QDialog>
+#include <QElapsedTimer>
+#include <QTimer>
 
 #include "base/path.h"
 #include "base/settingvalue.h"
 #include "filterpatternformat.h"
 
+class QKeyEvent;
 class LineEdit;
 
 namespace BitTorrent
@@ -91,6 +94,7 @@ private:
     struct Context;
 
     void showEvent(QShowEvent *event) override;
+    void keyPressEvent(QKeyEvent *event) override;
 
     void setCurrentContext(std::shared_ptr<Context> context);
     void updateCurrentContext();
@@ -102,15 +106,22 @@ private:
     void saveTorrentFile();
     void showContentFilterContextMenu();
     void setContentFilterPattern();
+    void setupCustomSizeSelectMenu();
+    void triggerEverythingSearch();
+    void doEverythingSearch();
+    void connectTreeViewModelSignals();
 
+    QTimer m_everythingSearchTimer;
     Ui::AddNewTorrentDialog *m_ui = nullptr;
     std::unique_ptr<TorrentContentAdaptor> m_contentAdaptor;
     int m_savePathIndex = -1;
     int m_downloadPathIndex = -1;
     bool m_useDownloadPath = false;
     LineEdit *m_filterLine = nullptr;
+    int m_customSelectMB = 50;
 
     std::shared_ptr<Context> m_currentContext;
+    QElapsedTimer m_creationTime;
 
     bool m_geometryRestored = false;
     SettingValue<QString> m_storeDefaultCategory;
