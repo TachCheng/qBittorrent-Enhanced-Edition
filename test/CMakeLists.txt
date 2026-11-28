@@ -41,3 +41,8 @@ foreach(testFile ${testFiles})
 
     add_dependencies(check "${testFilename}")
 endforeach()
+
+add_executable(testeverythingsearch testeverythingsearch.cpp ../src/gui/everythingsearch.cpp)
+target_link_libraries(testeverythingsearch PRIVATE Qt::Test qbt_base)
+add_test(NAME testeverythingsearch COMMAND testeverythingsearch)
+add_dependencies(check testeverythingsearch)
