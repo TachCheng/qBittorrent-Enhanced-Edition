@@ -1193,7 +1193,7 @@ void AddNewTorrentDialog::setupCustomSizeSelectMenu()
     auto *menu = new QMenu(this);
     const QList<int> sizeOptions = {10, 15, 20, 30, 50, 100, 150, 200};
 
-    for (int mb : sizeOptions)
+    for (const int mb : sizeOptions)
     {
         const QString title = QString::number(mb) + u"MB"_s;
         QAction *action = menu->addAction(title);

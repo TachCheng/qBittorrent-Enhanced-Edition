@@ -1,5 +1,7 @@
 #include "everythingresultsview.h"
 
+#include <tuple>
+
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QTreeWidget>
@@ -272,7 +274,7 @@ void EverythingResultsView::onTreeContextMenuRequested(const QPoint &pos)
                 if (fi.isDir())
                     Utils::Fs::removeDirRecursively(Path(fullPath));
                 else
-                    Utils::Fs::removeFile(Path(fullPath));
+                    std::ignore = Utils::Fs::removeFile(Path(fullPath));
 
                 if (!QFileInfo::exists(fullPath))
                     deleted = true;

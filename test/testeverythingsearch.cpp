@@ -142,15 +142,17 @@ private slots:
         searcher.search(QStringLiteral("ADKL 363"));
         searcher.search(QStringLiteral("ADKL 363"));
 
-        // Wait for search to complete
-        spy.wait(6000);
+        // Wait for search to complete (or handle synchronous emission when Everything is absent)
+        if (spy.isEmpty())
+            spy.wait(6000);
         const int countAfterFirst = spy.count();
         QVERIFY(countAfterFirst >= 1);
 
         // Now that the search has finished, sending the SAME query again (e.g. user pressed Enter)
         // MUST NOT be suppressed and must trigger a fresh search
         searcher.search(QStringLiteral("ADKL 363"));
-        QVERIFY2(spy.wait(6000), "Search with same query after completion was incorrectly blocked!");
+        if (spy.count() == countAfterFirst)
+            QVERIFY2(spy.wait(6000), "Search with same query after completion was incorrectly blocked!");
         QCOMPARE(spy.count(), countAfterFirst + 1);
     }
 
@@ -160,8 +162,10 @@ private slots:
         QSignalSpy spy(&searcher, &EverythingSearch::searchCompleted);
 
         searcher.search(QStringLiteral("SNOS 374"));
-        QVERIFY(spy.wait(6000));
+        if (spy.isEmpty())
+            QVERIFY(spy.wait(6000));
         const int countInitial = spy.count();
+        QVERIFY(countInitial >= 1);
 
         // Wait an additional 6 seconds to ensure no un-cancellable single-shot timer fires and wipes out results
         QTest::qWait(6000);
