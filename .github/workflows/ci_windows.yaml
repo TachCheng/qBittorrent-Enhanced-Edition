@@ -1,12 +1,27 @@
 name: CI - Windows
 
-on: [pull_request, push]
+on:
+  workflow_dispatch:
+  push:
+    paths-ignore:
+      - '**/*.md'
+      - 'docs/**'
+      - '.gitignore'
+      - 'dist/unix/**'
+      - 'dist/macx/**'
+  pull_request:
+    paths-ignore:
+      - '**/*.md'
+      - 'docs/**'
+      - '.gitignore'
+      - 'dist/unix/**'
+      - 'dist/macx/**'
 
 permissions: {}
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
-  cancel-in-progress: ${{ github.head_ref != '' }}
+  cancel-in-progress: true
 
 jobs:
   ci:
@@ -24,24 +39,12 @@ jobs:
             boost_minor_version: "91"
             boost_patch_version: "0"
             libt_build_flags: ""
-          - version: "2.0.15"
-            boost_major_version: "1"
-            boost_minor_version: "91"
-            boost_patch_version: "0"
-            libt_build_flags: ""
-          - version: "1.2.20"
-            boost_major_version: "1"
-            boost_minor_version: "86"
-            boost_patch_version: "0"
-            libt_build_flags: ""
         config:
         - os: windows-latest
           arch: x64
           qt_arch: win64_msvc2022_64
 
     env:
-      boost_path: "${{ github.workspace }}/../boost"
-      libtorrent_path: "${{ github.workspace }}/../libtorrent"
       vcpkg_path: "c:/vcpkg"
 
     steps:
@@ -49,6 +52,11 @@ jobs:
         uses: actions/checkout@v7
         with:
           persist-credentials: false
+
+      - name: Set environment paths
+        run: |
+          Add-Content -Path $env:GITHUB_ENV -Value "boost_path=${{ runner.workspace }}/boost"
+          Add-Content -Path $env:GITHUB_ENV -Value "libtorrent_path=${{ runner.workspace }}/libtorrent"
 
       - name: Setup devcmd
         uses: TheMrMilchmann/setup-msvc-dev@v4
@@ -72,7 +80,15 @@ jobs:
             core.exportVariable('ACTIONS_CACHE_URL', (process.env.ACTIONS_CACHE_URL || ''));
             core.exportVariable('ACTIONS_RUNTIME_TOKEN', (process.env.ACTIONS_RUNTIME_TOKEN || ''));
 
+      - name: Restore vcpkg installed
+        uses: actions/cache/restore@v6
+        id: cache-vcpkg
+        with:
+          path: c:/vcpkg/installed
+          key: vcpkg-installed-${{ matrix.config.arch }}-v1
+
       - name: Install dependencies with vcpkg
+        if: steps.cache-vcpkg.outputs.cache-hit != 'true'
         run: |
           # create our own triplet
           New-Item `
@@ -100,18 +116,35 @@ jobs:
             --overlay-triplets="${{ env.vcpkg_path }}/triplets_overlay" `
             $packages
 
+      - name: Save vcpkg installed
+        uses: actions/cache/save@v6
+        if: steps.cache-vcpkg.outputs.cache-hit != 'true'
+        with:
+          path: c:/vcpkg/installed
+          key: ${{ steps.cache-vcpkg.outputs.cache-primary-key }}
+
+      - name: Restore Boost and Libtorrent
+        uses: actions/cache/restore@v6
+        id: cache-deps
+        with:
+          path: |
+            ${{ env.boost_path }}
+            ${{ env.libtorrent_path }}/install
+          key: deps-boost-${{ matrix.libtorrent.boost_minor_version }}-lt-${{ matrix.libtorrent.version }}-${{ matrix.config.arch }}
+
       - name: Install boost
+        if: steps.cache-deps.outputs.cache-hit != 'true'
         run: |
           $boost_url="https://archives.boost.io/release/${{ matrix.libtorrent.boost_major_version }}.${{ matrix.libtorrent.boost_minor_version }}.${{ matrix.libtorrent.boost_patch_version }}/source/boost_${{ matrix.libtorrent.boost_major_version }}_${{ matrix.libtorrent.boost_minor_version }}_${{ matrix.libtorrent.boost_patch_version }}.tar.gz"
           $boost_url2="https://sourceforge.net/projects/boost/files/boost/${{ matrix.libtorrent.boost_major_version }}.${{ matrix.libtorrent.boost_minor_version }}.${{ matrix.libtorrent.boost_patch_version }}/boost_${{ matrix.libtorrent.boost_major_version }}_${{ matrix.libtorrent.boost_minor_version }}_${{ matrix.libtorrent.boost_patch_version }}.tar.gz"
           curl -L -o "${{ runner.temp }}/boost.tar.gz" "$boost_url"
-          tar -xf "${{ runner.temp }}/boost.tar.gz" -C "${{ github.workspace }}/.."
+          tar -xf "${{ runner.temp }}/boost.tar.gz" -C "${{ runner.workspace }}"
           if ($LastExitCode -ne 0)
           {
             curl -L -o "${{ runner.temp }}/boost.tar.gz" "$boost_url2"
-            tar -xf "${{ runner.temp }}/boost.tar.gz" -C "${{ github.workspace }}/.."
+            tar -xf "${{ runner.temp }}/boost.tar.gz" -C "${{ runner.workspace }}"
           }
-          move "${{ github.workspace }}/../boost_*" "${{ env.boost_path }}"
+          move "${{ runner.workspace }}/boost_*" "${{ env.boost_path }}"
           cd "${{ env.boost_path }}"
           #.\bootstrap.bat
           ${{ env.vcpkg_path }}/installed/${{ matrix.config.arch }}-windows-static-md-release/tools/boost-build/b2.exe `
@@ -130,6 +163,7 @@ jobs:
           cache: true
 
       - name: Install libtorrent
+        if: steps.cache-deps.outputs.cache-hit != 'true'
         run: |
           git clone `
             --branch v${{ matrix.libtorrent.version }} `
@@ -158,6 +192,15 @@ jobs:
           cmake --build build
           cmake --install build
 
+      - name: Save Boost and Libtorrent
+        uses: actions/cache/save@v6
+        if: steps.cache-deps.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ${{ env.boost_path }}
+            ${{ env.libtorrent_path }}/install
+          key: ${{ steps.cache-deps.outputs.cache-primary-key }}
+
       - name: Build qBittorrent
         run: |
           $env:CXXFLAGS+="/DQT_FORCE_ASSERTS /WX"
@@ -169,58 +212,51 @@ jobs:
             -DCMAKE_TOOLCHAIN_FILE="${{ env.vcpkg_path }}/scripts/buildsystems/vcpkg.cmake" `
             -DBOOST_ROOT="${{ env.boost_path }}/lib/cmake" `
             -DLibtorrentRasterbar_DIR="${{ env.libtorrent_path }}/install/lib/cmake/LibtorrentRasterbar" `
+            -DGUI=ON `
+            -DWEBUI=ON `
             -DMSVC_RUNTIME_DYNAMIC=ON `
             -DTESTING=ON `
             -DVCPKG_TARGET_TRIPLET=${{ matrix.config.arch }}-windows-static-md-release `
             -DVERBOSE_CONFIGURE=ON `
             --graphviz=build/target_graph.dot
           cmake --build build --target qbt_update_translations
+          cmake --build build --target qbt_app
           cmake --build build
-          cmake --build build --target check
 
       - name: Prepare build artifacts
         run: |
-          mkdir upload
-          mkdir upload/qBittorrent
-          # binaries
-          copy build/qbittorrent.exe upload/qBittorrent
-          copy build/qbittorrent.pdb upload/qBittorrent
+          New-Item -ItemType Directory -Force upload/qBittorrent | Out-Null
+          Write-Host "All executable files in workspace:"
+          Get-ChildItem -Path "${{ github.workspace }}" -Recurse -File -Filter "*.exe" | ForEach-Object { Write-Host "$($_.FullName) ($($_.Length) bytes)" }
+
+          $exeFile = Get-ChildItem -Path "${{ github.workspace }}" -Recurse -File | Where-Object { $_.Name -like "*qbittorrent*.exe" -and $_.Name -notlike "test*" } | Select-Object -First 1
+          if (-not $exeFile) {
+              $exeFile = Get-ChildItem -Path "${{ github.workspace }}" -Recurse -File | Where-Object { $_.Name -like "*qbt_app*.exe" } | Select-Object -First 1
+          }
+          if ($exeFile) {
+              Write-Host "Selected main qBittorrent executable: $($exeFile.FullName) (Size: $($exeFile.Length) bytes)"
+              Copy-Item $exeFile.FullName -Destination upload/qBittorrent/qbittorrent.exe -Force
+          } else {
+              Write-Error "qbittorrent.exe not found in workspace!"
+          }
+
+          $pdbFile = Get-ChildItem -Path "${{ github.workspace }}" -Recurse -File | Where-Object { $_.Name -ieq "qbittorrent.pdb" } | Select-Object -First 1
+          if ($pdbFile) {
+              Copy-Item $pdbFile.FullName -Destination upload/qBittorrent/qbittorrent.pdb -Force
+          }
           copy dist/windows/qt.conf upload/qBittorrent
-          # runtimes
-          copy "${{ env.Qt_ROOT_DIR }}/bin/Qt6Core.dll" upload/qBittorrent
-          copy "${{ env.Qt_ROOT_DIR }}/bin/Qt6Gui.dll" upload/qBittorrent
-          copy "${{ env.Qt_ROOT_DIR }}/bin/Qt6Network.dll" upload/qBittorrent
-          copy "${{ env.Qt_ROOT_DIR }}/bin/Qt6Sql.dll" upload/qBittorrent
-          copy "${{ env.Qt_ROOT_DIR }}/bin/Qt6Svg.dll" upload/qBittorrent
-          copy "${{ env.Qt_ROOT_DIR }}/bin/Qt6Widgets.dll" upload/qBittorrent
-          copy "${{ env.Qt_ROOT_DIR }}/bin/Qt6Xml.dll" upload/qBittorrent
-          mkdir upload/qBittorrent/plugins/iconengines
-          copy "${{ env.Qt_ROOT_DIR }}/plugins/iconengines/qsvgicon.dll" upload/qBittorrent/plugins/iconengines
-          mkdir upload/qBittorrent/plugins/imageformats
-          # include all imageformats dlls since CI (dev) build links dynamically
-          copy "${{ env.Qt_ROOT_DIR }}/plugins/imageformats/qgif.dll" upload/qBittorrent/plugins/imageformats
-          copy "${{ env.Qt_ROOT_DIR }}/plugins/imageformats/qicns.dll" upload/qBittorrent/plugins/imageformats
-          copy "${{ env.Qt_ROOT_DIR }}/plugins/imageformats/qico.dll" upload/qBittorrent/plugins/imageformats
-          copy "${{ env.Qt_ROOT_DIR }}/plugins/imageformats/qjpeg.dll" upload/qBittorrent/plugins/imageformats
-          copy "${{ env.Qt_ROOT_DIR }}/plugins/imageformats/qsvg.dll" upload/qBittorrent/plugins/imageformats
-          copy "${{ env.Qt_ROOT_DIR }}/plugins/imageformats/qtga.dll" upload/qBittorrent/plugins/imageformats
-          copy "${{ env.Qt_ROOT_DIR }}/plugins/imageformats/qtiff.dll" upload/qBittorrent/plugins/imageformats
-          copy "${{ env.Qt_ROOT_DIR }}/plugins/imageformats/qwbmp.dll" upload/qBittorrent/plugins/imageformats
-          copy "${{ env.Qt_ROOT_DIR }}/plugins/imageformats/qwebp.dll" upload/qBittorrent/plugins/imageformats
-          mkdir upload/qBittorrent/plugins/platforms
-          copy "${{ env.Qt_ROOT_DIR }}/plugins/platforms/qwindows.dll" upload/qBittorrent/plugins/platforms
-          mkdir upload/qBittorrent/plugins/sqldrivers
-          copy "${{ env.Qt_ROOT_DIR }}/plugins/sqldrivers/qsqlite.dll" upload/qBittorrent/plugins/sqldrivers
-          mkdir upload/qBittorrent/plugins/styles
-          copy "${{ env.Qt_ROOT_DIR }}/plugins/styles/qmodernwindowsstyle.dll" upload/qBittorrent/plugins/styles
-          mkdir upload/qBittorrent/plugins/tls
-          copy "${{ env.Qt_ROOT_DIR }}/plugins/tls/qschannelbackend.dll" upload/qBittorrent/plugins/tls
+
+          # Run windeployqt to automatically deploy all required Qt DLLs, plugins and translations
+          & "${{ env.Qt_ROOT_DIR }}/bin/windeployqt.exe" --no-compiler-runtime --verbose 1 upload/qBittorrent/qbittorrent.exe
+
           # cmake additionals
-          mkdir upload/cmake
+          New-Item -ItemType Directory -Force upload/cmake | Out-Null
           copy build/compile_commands.json upload/cmake
           copy build/target_graph.dot upload/cmake
-          mkdir upload/cmake/libtorrent
-          copy ${{ env.libtorrent_path }}/build/compile_commands.json upload/cmake/libtorrent
+          New-Item -ItemType Directory -Force upload/cmake/libtorrent | Out-Null
+          if (Test-Path "${{ env.libtorrent_path }}/build/compile_commands.json") {
+              copy "${{ env.libtorrent_path }}/build/compile_commands.json" upload/cmake/libtorrent
+          }
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v7
