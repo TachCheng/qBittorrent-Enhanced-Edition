@@ -248,7 +248,10 @@ jobs:
           copy dist/windows/qt.conf upload/qBittorrent
 
           # Run windeployqt to automatically deploy all required Qt DLLs, plugins and translations
-          & "${{ env.Qt_ROOT_DIR }}/bin/windeployqt.exe" --no-compiler-runtime --verbose 1 upload/qBittorrent/qbittorrent.exe
+          & "${{ env.Qt_ROOT_DIR }}/bin/windeployqt.exe" --no-compiler-runtime --plugindir upload/qBittorrent/plugins --verbose 1 upload/qBittorrent/qbittorrent.exe
+          if (-not (Test-Path "upload/qBittorrent/plugins/platforms/qwindows.dll") -or -not (Test-Path "upload/qBittorrent/plugins/sqldrivers/qsqlite.dll")) {
+              Write-Error "windeployqt failed to deploy Qt plugins into upload/qBittorrent/plugins!"
+          }
 
           # cmake additionals
           New-Item -ItemType Directory -Force upload/cmake | Out-Null

@@ -24,6 +24,16 @@ Section $(inst_qbt_req) ;"qBittorrent (required)"
 
   ; Set output path to the installation directory.
   SetOutPath $INSTDIR
+  ; Remove stale Qt plugin directories from both plugins/ and legacy root layouts before extracting
+  RMDir /r "$INSTDIR\plugins"
+  RMDir /r "$INSTDIR\generic"
+  RMDir /r "$INSTDIR\iconengines"
+  RMDir /r "$INSTDIR\imageformats"
+  RMDir /r "$INSTDIR\networkinformation"
+  RMDir /r "$INSTDIR\platforms"
+  RMDir /r "$INSTDIR\sqldrivers"
+  RMDir /r "$INSTDIR\styles"
+  RMDir /r "$INSTDIR\tls"
   ; Put files there
   File "${QBT_DIST_DIR}\qbittorrent.exe"
   File "qt.conf"
