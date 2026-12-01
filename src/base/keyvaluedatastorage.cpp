@@ -73,6 +73,7 @@ namespace
 
         virtual ~Job() = default;
         virtual void perform(QSqlDatabase db) = 0;
+        virtual void abort() {}
 
     protected:
         QString m_storageName;
@@ -153,9 +154,16 @@ namespace
             catch (const RuntimeError &err)
             {
                 m_promise.addResult({});
+                m_promise.finish();
                 LogMsg(KeyValueDataStorage::tr("Fetching database record failed. Database: %1. Error: %2")
                         .arg(m_storageName, err.message()), Log::WARNING);
             }
+        }
+
+        void abort() override
+        {
+            m_promise.addResult({});
+            m_promise.finish();
         }
 
     private:
@@ -233,6 +241,7 @@ private:
     std::queue<std::unique_ptr<Job>> m_jobs;
     QMutex m_jobsMutex;
     QWaitCondition m_waitCondition;
+    bool m_failed = false;
 };
 
 KeyValueDataStorage::KeyValueDataStorage(const QString &storageName, QObject *parent)
@@ -325,6 +334,23 @@ void KeyValueDataStorage::Worker::run()
     {
         auto db = QSqlDatabase::database(connectionName, false);
 
+        const auto failAndDrainJobs = [this]()
+        {
+            std::queue<std::unique_ptr<Job>> pendingJobs;
+            {
+                const QMutexLocker jobsMutexLocker {&m_jobsMutex};
+                m_failed = true;
+                pendingJobs.swap(m_jobs);
+            }
+
+            while (!pendingJobs.empty())
+            {
+                pendingJobs.front()->abort();
+                pendingJobs.pop();
+            }
+        };
+
+        bool isDbInitialized = false;
         {
             const QMutexLocker jobsMutexLocker {&m_jobsMutex};
             if (!m_jobs.empty())
@@ -333,49 +359,68 @@ void KeyValueDataStorage::Worker::run()
                 if (!initDB(db))
                 {
                     m_dbLock.unlock();
-                    return;
+                    // Mark failed before releasing m_jobsMutex so concurrent callers
+                    // never enqueue onto an exiting worker and hang on takeResult().
+                    m_failed = true;
                 }
+                else
+                {
+                    isDbInitialized = true;
+                }
+            }
+            else
+            {
+                isDbInitialized = true;
             }
         }
 
-        int64_t transactedJobsCount = 0;
-        while (true)
+        if (!isDbInitialized)
         {
-            QMutexLocker jobsMutexLocker {&m_jobsMutex};
-            if (m_jobs.empty())
+            failAndDrainJobs();
+        }
+        else
+        {
+            int64_t transactedJobsCount = 0;
+            while (true)
             {
-                if (transactedJobsCount > 0)
-                {
-                    db.commit();
-                    db.close();
-                    m_dbLock.unlock();
-
-                    transactedJobsCount = 0;
-                }
-
-                if (isInterruptionRequested())
-                    break;
-
-                m_waitCondition.wait(&m_jobsMutex);
+                QMutexLocker jobsMutexLocker {&m_jobsMutex};
                 if (m_jobs.empty())
                 {
-                    Q_ASSERT(isInterruptionRequested());
-                    break;
-                }
+                    if (transactedJobsCount > 0)
+                    {
+                        db.commit();
+                        db.close();
+                        m_dbLock.unlock();
 
-                m_dbLock.lockForWrite();
-                if (!initDB(db))
-                {
-                    m_dbLock.unlock();
-                    break;
+                        transactedJobsCount = 0;
+                    }
+
+                    while (m_jobs.empty() && !isInterruptionRequested())
+                        m_waitCondition.wait(&m_jobsMutex);
+
+                    if (m_jobs.empty())
+                    {
+                        Q_ASSERT(isInterruptionRequested());
+                        break;
+                    }
+
+                    m_dbLock.lockForWrite();
+                    if (!initDB(db))
+                    {
+                        m_dbLock.unlock();
+                        m_failed = true;
+                        jobsMutexLocker.unlock();
+                        failAndDrainJobs();
+                        break;
+                    }
                 }
+                std::unique_ptr<Job> job = std::move(m_jobs.front());
+                m_jobs.pop();
+                jobsMutexLocker.unlock();
+
+                job->perform(db);
+                ++transactedJobsCount;
             }
-            std::unique_ptr<Job> job = std::move(m_jobs.front());
-            m_jobs.pop();
-            jobsMutexLocker.unlock();
-
-            job->perform(db);
-            ++transactedJobsCount;
         }
     }
 
@@ -417,6 +462,7 @@ bool KeyValueDataStorage::Worker::initDB(QSqlDatabase &db)
     {
         LogMsg(tr("Starting database transaction failed. Database: %1. Error: %2")
                 .arg(m_storageName, db.lastError().text()), Log::WARNING);
+        db.close();
         return false;
     }
 
@@ -428,6 +474,8 @@ bool KeyValueDataStorage::Worker::initDB(QSqlDatabase &db)
     {
         LogMsg(tr("Creating database table failed. Database: %1. Error: %2")
                 .arg(m_storageName, db.lastError().text()), Log::WARNING);
+        db.rollback();
+        db.close();
         return false;
     }
 
@@ -436,7 +484,16 @@ bool KeyValueDataStorage::Worker::initDB(QSqlDatabase &db)
 
 void KeyValueDataStorage::Worker::addJob(std::unique_ptr<Job> job)
 {
-    const QMutexLocker jobsLocker {&m_jobsMutex};
-    m_jobs.push(std::move(job));
-    m_waitCondition.wakeAll();
+    {
+        const QMutexLocker jobsLocker {&m_jobsMutex};
+        if (!m_failed && !isInterruptionRequested())
+        {
+            m_jobs.push(std::move(job));
+            m_waitCondition.wakeAll();
+            return;
+        }
+    }
+
+    // Abort outside m_jobsMutex so future waiters wake up without holding the queue lock.
+    job->abort();
 }
