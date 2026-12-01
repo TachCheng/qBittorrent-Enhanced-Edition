@@ -82,7 +82,7 @@ private slots:
         // is true while SQLite db.open() deterministically fails on initDB().
         const Path dataDir = specialFolderLocation(SpecialFolder::Data);
         QVERIFY(Utils::Fs::mkpath(dataDir));
-        const Path blockingDir = dataDir / u"FailDB.db"_s;
+        const Path blockingDir = dataDir / Path(u"FailDB.db"_s);
         QVERIFY(Utils::Fs::mkdir(blockingDir));
         QVERIFY(blockingDir.exists());
 
